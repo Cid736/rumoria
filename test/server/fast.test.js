@@ -101,3 +101,82 @@ test('the song you play goes before those looked up ahead', async () => {
     paths.forEach((p, i) => { if (kept[i]) require.cache[p] = kept[i]; else delete require.cache[p]; });
   }
 });
+
+const { quickList } = require('../../server/lib/ytsearch');
+const lockup = (contentId, title, kind = 'VIDEO', time = '3:20') => ({ lockupViewModel: {
+  contentId, contentType: `LOCKUP_CONTENT_TYPE_${kind}`,
+  contentImage: { thumbnailViewModel: { image: { sources: [{ url: `https://i.ytimg.com/vi/${contentId}/a.jpg`, width: 336 }] }, overlays: [{ thumbnailBottomOverlayViewModel: { badges: [{ thumbnailBadgeViewModel: { text: time } }] } }] } },
+  metadata: { lockupMetadataViewModel: { title: { content: title }, metadata: { contentMetadataViewModel: { metadataRows: [{ metadataParts: [{ text: { content: 'DJ ' } }] }] } } } } } });
+const PL = 'PLzuFY9Ixj9Z6nf7z6t5YmPDTLBgksk8Ts';
+const vid = (n) => `v${String(n).padStart(10, '0')}`;
+
+test('lists straight from YouTube: a playlist, a search of playlists, a mix by pages', async () => {
+  _reset();
+  const pl = answers(200, JSON.stringify(page(lockup('kJQP7kiw5Fk', 'Uno'), lockup(PL, 'a list', 'PLAYLIST'), lockup('rFZHOHl-L8A', '[Private video]'))));
+  const a = await quickList(`https://www.youtube.com/playlist?list=${PL}`, 80, { get: pl });
+  assert.deepEqual(a.entries, [{ id: 'kJQP7kiw5Fk', url: 'https://www.youtube.com/watch?v=kJQP7kiw5Fk', title: 'Uno', duration: 200, channel: 'DJ', channelUrl: null, thumbnail: 'https://i.ytimg.com/vi/kJQP7kiw5Fk/a.jpg', followers: null }]);
+  assert.equal(JSON.parse(pl.calls[0][1].body).browseId, `VL${PL}`);
+  const b = await quickList('https://www.youtube.com/results?search_query=rock%20%26%20roll&sp=EgIQAw%3D%3D', 10, { get: pl });
+  assert.deepEqual(b.entries.map((e) => e.id), [PL]);
+
+  const asked = [];
+  const get = async (url, opts) => {
+    const q = JSON.parse(opts.body); asked.push(q);
+    const from = asked.length === 1 ? 0 : 24;
+    const items = Array.from({ length: 25 }, (_, i) => ({ playlistPanelVideoRenderer: video(vid(from + i), `S${from + i}`).videoRenderer }));
+    return { status: 200, headers: {}, stream: Readable.from([Buffer.from(JSON.stringify({ contents: { twoColumnWatchNextResults: { playlist: { playlist: { contents: items } }, results: page(lockup('kJQP7kiw5Fk', 'beside it')) } } }))]) };
+  };
+  const m = await quickList(`https://www.youtube.com/watch?v=${vid(0)}&list=RD${vid(0)}`, 40, { get });
+  assert.deepEqual(m.entries.map((e) => e.id), Array.from({ length: 40 }, (_, i) => vid(i)));
+  assert.deepEqual(asked.map((q) => [q.videoId, q.playlistId]), [[vid(0), `RD${vid(0)}`], [vid(24), `RD${vid(0)}`]]);
+});
+
+test('lists it leaves to yt-dlp: long ones, other targets, when refused', async () => {
+  _reset();
+  const get = answers(200, '{}');
+  for (const [t, n] of [[`https://www.youtube.com/playlist?list=${PL}`, 500], ['https://www.youtube.com/@canal/videos', 30], ['https://evil.example/playlist?list=PLaaaaaaaaaaaa', 10], ['https://www.youtube.com/playlist?list=LL', 10], ['x', 5]]) assert.equal(await quickList(t, n, { get }), null);
+  assert.equal(get.calls.length, 0);
+  const no = answers(429, '');
+  assert.equal(await quickList(`https://www.youtube.com/playlist?list=${PL}`, 50, { get: no }), null);
+  assert.equal(await quickSearch('x', 5, { get: no }), null);
+  assert.equal(no.calls.length, 1, 'the rest is shared');
+  _reset();
+});
+
+test('routes: Explorar reads its lists quickly, and one by one with yt-dlp if it must', async () => {
+  let running = 0;
+  let most = 0;
+  const yt = fakeYouTube({
+    quickList: async (target) => (target.includes('/results') ? { entries: ['a', 'b', 'c'].map((x) => ({ id: `PL${x.repeat(20)}` })) } : null),
+    flatList: async (target) => { running += 1; most = Math.max(most, running); await new Promise((r) => { setTimeout(r, 20); }); running -= 1; return { entries: Array.from({ length: 12 }, (_, i) => ({ id: vid(target.charCodeAt(target.length - 1) * 100 + i), title: `Song ${i}`, duration: 200 })) }; },
+  });
+  const app = await startApp({ yt });
+  try {
+    const { lists } = (await app.call('GET', '/api/browse')).data;
+    const one = (await app.call('GET', `/api/browse/${lists.find((l) => l.group !== 'radio').id}`)).data;
+    assert.equal(one.tracks.length, 36);
+    assert.equal(most, 1);
+  } finally { await app.close(); }
+});
+
+test('a kept connection is used again; one the server closed meanwhile is replaced', async () => {
+  const https = require('node:https');
+  const { EventEmitter } = require('node:events');
+  const netfetch = require('../../server/lib/netfetch');
+  const real = https.request;
+  let n = 0;
+  https.request = (u, opts, cb) => {
+    assert.equal(opts.agent, netfetch._agents.https);
+    assert.equal(opts.lookup, netfetch.publicLookup, 'public addresses only, as always');
+    const req = new EventEmitter();
+    const turn = ++n;
+    req.reusedSocket = turn === 1;
+    req.end = () => setImmediate(() => {
+      if (turn === 1) { req.emit('error', Object.assign(new Error('x'), { code: 'ECONNRESET' })); return; }
+      const res = Readable.from([Buffer.from('ok')]); res.statusCode = 200; res.headers = {}; res.socket = new EventEmitter(); res.setTimeout = () => {};
+      cb(res);
+    });
+    return req;
+  };
+  try { assert.equal(await netfetch.text('https://example.com/'), 'ok'); assert.equal(n, 2); } finally { https.request = real; }
+});

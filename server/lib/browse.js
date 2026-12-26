@@ -122,11 +122,8 @@ const playlistSearchUrl = (q) => `https://www.youtube.com/results?search_query=$
 async function findSongs(q, flatList) {
   const found = await flatList(playlistSearchUrl(q), 10);
   const ids = ((found && found.entries) || []).map((e) => String(e.id)).filter((id) => PLAYLIST_ID.test(id)).slice(0, 3);
-  const lists = [];
-  for (const id of ids) {
-    const l = await flatList(`https://www.youtube.com/playlist?list=${id}`, 80);
-    if (l && l.entries.length) lists.push(songsOf(l.entries));
-  }
+  const read = await Promise.all(ids.map((id) => flatList(`https://www.youtube.com/playlist?list=${id}`, 80)));
+  const lists = read.filter((l) => l && l.entries.length).map((l) => songsOf(l.entries));
   const merged = [];
   for (let i = 0; merged.length < MAX * 2 && lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i]) merged.push(l[i]);
   let songs = songsOf(merged);

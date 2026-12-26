@@ -11,7 +11,7 @@ const ytwarm = require('../../server/lib/ytwarm');
 const { run } = require('../../server/lib/ytdlp');
 
 const PY = ['python3', 'python'].find((p) => { const r = spawnSync(p, ['--version'], { encoding: 'utf8' }); return r.status === 0 && /Python 3/.test(r.stdout); });
-const go = (env, args, opts = {}) => new Promise((resolve) => { run(env, args, 'target', { timeout: 20_000, ...opts }, (err, out, errOut) => resolve({ err, out: String(out), errOut: String(errOut) })); });
+const go = (env, args, opts = {}) => new Promise((resolve) => { run(env, args, 'target', { timeout: 20_000, song: true, ...opts }, (err, out, errOut) => resolve({ err, out: String(out), errOut: String(errOut) })); });
 
 test('a waiting yt-dlp: same arguments, output and exit code; a new version is noticed; broken, the old way', { skip: !PY && 'no Python' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rum-warm-'));
@@ -29,6 +29,8 @@ test('a waiting yt-dlp: same arguments, output and exit code; a new version is n
     const a = await go(env, ['-J', 'ñ "x"\n']);
     assert.deepEqual(JSON.parse(a.out), { v: 1, warm: true, args: ['-J', 'ñ "x"\n', '--', 'target'] });
     assert.equal(a.err, null);
+    const other = JSON.parse((await go(env, [], { song: false })).out);
+    assert.deepEqual([other.v, other.warm], [1, true], 'not a song: apart, from the unpacked copy');
     ytwarm.warm(env);
     const b = await go(env, ['--fail']);
     assert.equal(b.err.code, 3);

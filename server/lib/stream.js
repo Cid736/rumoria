@@ -175,7 +175,7 @@ function lookUp(id, env, kind = 'audio', lean = true, easy = false) {
       ...(lean ? LEAN_ARGS : []), '-f', Object.hasOwn(FORMATS, kind) ? FORMATS[kind] : FORMATS.audio];
     // A phone works YouTube's challenge out more slowly than a PC.
     const how = easy ? { ...env, jsRuntimes: undefined, jsRuntime: undefined } : env;
-    run(how, args, `https://www.youtube.com/watch?v=${id}`, { timeout: easy ? 30_000 : env.ytDlpPrefix ? 120_000 : 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    run(how, args, `https://www.youtube.com/watch?v=${id}`, { song: true, timeout: easy ? 30_000 : env.ytDlpPrefix ? 120_000 : 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (easy) {
         try { if (err) throw err; const info = { ...parseInfo(id, stdout, kind), easy: true }; resolve(info); } catch { easyFailed(); lookUp(id, env, kind).then(resolve, reject); }
         return undefined;

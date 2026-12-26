@@ -15,7 +15,7 @@ const rateLimit = require('express-rate-limit');
 
 const ytdlp = require('./lib/ytdlp');
 const streamLib = require('./lib/stream');
-const { quickSearch } = require('./lib/ytsearch');
+const { quickSearch, quickList } = require('./lib/ytsearch');
 const { StreamLists, pickVideo, ID_RE: LIST_ID_RE, AUTO_EVERY } = require('./lib/streamlists');
 const { ListenLog } = require('./lib/listenlog');
 const { Likes } = require('./lib/likes');
@@ -95,7 +95,19 @@ const shortError = (err, fallback) => (err && err.message && err.message.length 
  */
 function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, background = true, deps = {} }) {
   if (!TOKEN_RE.test(String(token || ''))) throw new Error('Se necesita un secreto de 64 caracteres hexadecimales.');
-  const yt = { search: ytdlp.search, searchShows: ytdlp.searchShows, flatList: ytdlp.flatList, latestEntries: ytdlp.latestEntries, description: ytdlp.description, quickSearch: deps.search ? async () => null : quickSearch, ...deps };
+  const yt = { search: ytdlp.search, searchShows: ytdlp.searchShows, flatList: ytdlp.flatList, latestEntries: ytdlp.latestEntries, description: ytdlp.description, quickSearch: deps.search ? async () => null : quickSearch, quickList: deps.flatList ? async () => null : quickList, ...deps };
+  // A list read straight from YouTube, or with yt-dlp when that fails (one at a time for each reader).
+  const listReader = () => {
+    let last = Promise.resolve();
+    return async (target, limit) => {
+      const quick = await yt.quickList(target, limit);
+      if (quick) return quick;
+      const mine = last.then(() => yt.flatList(target, ytEnv(), limit));
+      last = mine.catch(() => {});
+      return mine;
+    };
+  };
+  const radioOf = (id) => { const read = listReader(); return stream.radio(id, ytEnv(), (target, env, limit) => read(target, limit)); };
   const stream = deps.stream || streamLib;
   const lyricsFinder = deps.findLyrics || findLyrics;
   const readImport = deps.readImport || importlist.readImport;
@@ -223,7 +235,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   app.post('/api/stream/forget', writeLimiter, needId, (req, res) => res.json({ ok: stream.forget(req.query.id) }));
   app.get('/api/stream/radio', ytLimiter, needId, async (req, res) => {
     if (!await listSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
-    try { res.json({ entries: hidden.filter(await stream.radio(req.query.id, ytEnv(), yt.flatList)) }); } catch { res.json({ entries: [] }); } finally { listSlots.release(); }
+    try { res.json({ entries: hidden.filter(await radioOf(req.query.id)) }); } catch { res.json({ entries: [] }); } finally { listSlots.release(); }
   });
   // A song's lyrics, kept an hour (the Letra panel, the mini player and a
   // translation ask for the same ones).
@@ -362,7 +374,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   // songs found on YouTube now and every few hours. Titles and ids only —
   // nothing is downloaded. The topic is plain text, searched after `--`.
   const topicOf = (v) => String(v || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
-  const songsFor = async (q) => (await findSongs(q, (target, limit) => yt.flatList(target, ytEnv(), limit))).map((s) => {
+  const songsFor = async (q) => (await findSongs(q, listReader())).map((s) => {
     const { artist, track } = streamLib.splitTitle(s.title, s.channel);
     return { title: track || s.title, artist, yt: s.id, duration: s.duration, thumbnail: s.thumbnail };
   }).filter((t) => !hidden.hides(t));
@@ -527,7 +539,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
     if (!browse.has(req.params.id)) return res.status(404).json({ error: 'No existe esa lista.' });
     if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
     try {
-      const l = await browse.get(req.params.id, (target, limit) => yt.flatList(target, ytEnv(), limit));
+      const l = await browse.get(req.params.id, listReader());
       return res.json({ ...l, tracks: hidden.filter(l.tracks) });
     } catch {
       return res.status(502).json({ error: 'YouTube no respondió.' });
@@ -718,7 +730,11 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   app.post('/api/sync/now', syncLimiter, (req, res) => syncReply(res, cloudSync.syncNow()));
   app.post('/api/sync/leave', syncLimiter, (req, res) => syncReply(res, cloudSync.leave({ wipe: (req.body || {}).wipe === true })));
 
-  if (staticDir) app.use(express.static(staticDir, { index: 'index.html', dotfiles: 'deny', fallthrough: true }));
+  if (staticDir) app.use(express.static(staticDir, {
+    index: 'index.html', dotfiles: 'deny', fallthrough: true,
+    // The build's files carry their contents' hash in the name: kept (and kept compiled) between starts.
+    setHeaders: (res, file) => { if (path.basename(path.dirname(file)) === 'assets') res.setHeader('Cache-Control', 'private, max-age=31536000, immutable'); },
+  }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'No existe.' }));
   // Broken JSON, too big, anything unexpected: a short answer, never a stack.
   // eslint-disable-next-line no-unused-vars
@@ -767,8 +783,8 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
         // Who else plays with an artist no category knows: the mix of one of
         // their songs and the public playlists they are in (the artist's name, after "--").
         similar: async (id, name) => {
-          const radio = await stream.radio(id, ytEnv(), yt.flatList).catch(() => []);
-          const inLists = await findSongs(topicOf(name), (target, limit) => yt.flatList(target, ytEnv(), limit)).catch(() => []);
+          const radio = await radioOf(id).catch(() => []);
+          const inLists = await findSongs(topicOf(name), listReader()).catch(() => []);
           return [...radio, ...inLists].map((e) => streamLib.splitTitle(e.title, e.channel).artist).filter(Boolean);
         },
       });
@@ -798,7 +814,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
     const due = [...all.filter((x) => x.featured && !browse.isFresh(x.id)), ...(perf === 'high' ? all.filter((x) => !x.featured && !browse.isFresh(x.id, 24 * 3600_000)) : [])];
     for (const b of due) {
       if (gaming || !ytSlots.take()) return;
-      try { await browse.get(b.id, (target, limit) => yt.flatList(target, ytEnv(), limit)); } catch { /* next time */ } finally { ytSlots.release(); }
+      try { await browse.get(b.id, listReader()); } catch { /* next time */ } finally { ytSlots.release(); }
       await new Promise((r) => { const t = setTimeout(r, 4000); t.unref(); });
     }
   }
