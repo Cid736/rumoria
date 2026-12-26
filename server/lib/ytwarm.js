@@ -1,6 +1,7 @@
 // On the phone, one yt-dlp already loaded and waiting (ytworker.py), so a song
 // doesn't wait for Python to start and load it. Each one does a single run and
 // ends; another is made ready after it. It leaves after five minutes unused.
+// It's kept for songs: the rest runs apart, from the unpacked (compiled) copy.
 // Only where yt-dlp is a Python script (`env.ytDlpPrefix`: Android).
 const childProcess = require('child_process');
 const fs = require('fs');
@@ -22,6 +23,14 @@ const usable = (env) => Boolean(env && Array.isArray(env.ytDlpPrefix) && env.ytD
 /** Which yt-dlp it is: it's replaced when it's brought up to date. */
 function stampOf(file) {
   try { const s = fs.statSync(file); return `v${s.size}-${Math.round(s.mtimeMs)}`; } catch { return null; }
+}
+
+/** What to run without a waiting one: the unpacked copy if it's there, else the zip. */
+function scriptOf(env) {
+  const prefix = (env && env.ytDlpPrefix) || [];
+  if (!usable(env)) return prefix;
+  const file = path.join(env.codeDir, String(stampOf(prefix[0])), '__main__.py');
+  return fs.existsSync(file) ? [file] : prefix;
 }
 
 function drop(s) {
@@ -75,4 +84,4 @@ function runWarm(env, args, { timeout = 0 } = {}, done, again) {
   return Boolean(ok);
 }
 
-module.exports = { warm, runWarm, _stop: () => { clearTimeout(nextTimer); nextTimer = null; fails = 0; if (spare) { const s = spare; drop(s); s.child.kill(); } }, _waiting: () => Boolean(spare) };
+module.exports = { warm, runWarm, scriptOf, _stop: () => { clearTimeout(nextTimer); nextTimer = null; fails = 0; if (spare) { const s = spare; drop(s); s.child.kill(); } }, _waiting: () => Boolean(spare) };

@@ -4,7 +4,7 @@
 // ever be read as an option, and the generic extractor is off, so a link can
 // never make yt-dlp fetch an arbitrary host.
 const { execFile } = require('child_process');
-const { warm, runWarm } = require('./ytwarm');
+const { warm, runWarm, scriptOf } = require('./ytwarm');
 
 const YT_HOSTS = ['youtube.com', 'youtu.be', 'music.youtube.com'];
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -58,9 +58,9 @@ const httpsThumb = (e) => {
  * JavaScript runtime: `env.jsRuntimes` as yt-dlp takes it (Android: QuickJS),
  * or the Node at `env.jsRuntime` (the desktop app). `env.cacheDir`: where
  * yt-dlp keeps what it worked out (a phone is slow to work it out each time).
- * `env.codeDir` (Android): one yt-dlp is kept loaded and waiting (ytwarm.js).
+ * `env.codeDir` (Android): one yt-dlp is kept loaded and waiting, for a `song` (ytwarm.js).
  */
-function run(env, args, target, opts, done) {
+function run(env, args, target, { song = false, ...opts }, done) {
   const all = [...args];
   if (env.jsRuntimes) all.push('--js-runtimes', env.jsRuntimes);
   else if (env.jsRuntime) all.push('--js-runtimes', `node:${env.jsRuntime}`);
@@ -69,8 +69,8 @@ function run(env, args, target, opts, done) {
   all.push('--', target);
   const o = { windowsHide: true, ...opts };
   if (env.ytDlpEnv) o.env = { ...process.env, ...env.ytDlpEnv };
-  const cold = () => execFile(env.ytDlpPath, [...(env.ytDlpPrefix || []), ...all], o, done);
-  if (!runWarm(env, all, opts, done, cold)) cold();
+  const cold = () => execFile(env.ytDlpPath, [...scriptOf(env), ...all], o, done);
+  if (!song || !runWarm(env, all, opts, done, cold)) cold();
 }
 
 /** yt-dlp -J --flat-playlist on `target` → { title, entries } or null. */

@@ -10,6 +10,9 @@ const net = require('net');
 
 const UA = 'Rumoria/1.0 (+https://github.com/Cid736/rumoria)';
 const MAX_REDIRECTS = 5;
+// Connections kept a moment for the next request to the same server (the phone's
+// Node opened one each time). All of them are made with publicLookup, below.
+const agents = { https: new https.Agent({ keepAlive: true, maxFreeSockets: 8, timeout: 30_000 }) };
 
 /** Loopback, private, link-local, CGNAT, multicast, reserved… (IPv4 and IPv6). */
 function isPublicIp(ip) {
@@ -88,13 +91,14 @@ function checkUrl(raw, { allowHttp = false } = {}) {
  * { status, headers, url, stream } once the answer starts; the body is the
  * caller's to read (or destroy). `timeoutMs`: no bytes for that long = fail.
  */
-function get(rawUrl, { allowHttp = false, timeoutMs = 20000, headers = {}, redirects = MAX_REDIRECTS, method = 'GET', body = null } = {}) {
+function get(rawUrl, { allowHttp = false, timeoutMs = 20000, headers = {}, redirects = MAX_REDIRECTS, method = 'GET', body = null, again = true } = {}) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = checkUrl(rawUrl, { allowHttp }); } catch (err) { reject(err); return; }
     const lib = u.protocol === 'https:' ? https : http;
     const req = lib.request(u, {
       method,
+      ...(u.protocol === 'https:' ? { agent: agents.https } : {}),
       lookup: publicLookup,
       headers: { 'User-Agent': UA, Accept: '*/*', ...headers, ...(body ? { 'Content-Length': Buffer.byteLength(body) } : {}) },
       timeout: timeoutMs,
@@ -107,11 +111,18 @@ function get(rawUrl, { allowHttp = false, timeoutMs = 20000, headers = {}, redir
         try { next = new URL(loc, u).toString(); } catch { return reject(new Error('Redirección no válida.')); }
         return get(next, { allowHttp, timeoutMs, headers, redirects: redirects - 1 }).then(resolve, reject);
       }
-      res.setTimeout(timeoutMs, () => res.destroy(new Error('Tiempo de espera agotado.')));
+      const late = () => res.destroy(new Error('Tiempo de espera agotado.'));
+      const { socket } = res;
+      res.setTimeout(timeoutMs, late);
+      res.once('close', () => socket.removeListener('timeout', late)); // the connection may go on
       resolve({ status: res.statusCode, headers: res.headers, url: u.toString(), stream: res });
     });
     req.on('timeout', () => req.destroy(new Error('Tiempo de espera agotado.')));
-    req.on('error', (err) => reject(err.code === 'EPRIVATE' ? err : new Error(friendly(err))));
+    req.on('error', (err) => {
+      // A kept connection the server had just closed: once more, on a new one.
+      if (again && req.reusedSocket && err.code === 'ECONNRESET') { get(rawUrl, { allowHttp, timeoutMs, headers, redirects, method, body, again: false }).then(resolve, reject); return; }
+      reject(err.code === 'EPRIVATE' ? err : new Error(friendly(err)));
+    });
     req.end(body || undefined);
   });
 }
@@ -146,4 +157,4 @@ async function json(url, opts = {}) {
   try { return JSON.parse(body); } catch { throw new Error('Respuesta no válida.'); }
 }
 
-module.exports = { get, text, json, isPublicIp, checkUrl, publicLookup, UA };
+module.exports = { get, text, json, isPublicIp, checkUrl, publicLookup, UA, _agents: agents };
