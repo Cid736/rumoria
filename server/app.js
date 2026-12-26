@@ -273,6 +273,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
     if (!q) return res.status(400).json({ error: 'Falta qué buscar.' });
     const send = (r) => res.json({ results: r.filter((e) => stream.isId(e.id)).map(({ id, title, channel, channelUrl, duration, thumbnail }) => ({ id, title, channel, channelUrl, duration, thumbnail })) });
     // Straight to YouTube, waiting for nobody; with yt-dlp (and its turn) only if that fails.
+    ytdlp.warm(ytEnv()); // a song comes next (Android)
     const quick = await yt.quickSearch(q, 20);
     if (quick) return send(quick);
     if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);

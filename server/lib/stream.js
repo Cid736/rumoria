@@ -37,6 +37,20 @@ const FORMATS = {
 };
 // The manifests the app never plays: skipping them saves yt-dlp a request or two.
 const LEAN_ARGS = ['--extractor-args', 'youtube:skip=hls,dash,translated_subs'];
+// On a phone, first without a JavaScript runtime: yt-dlp then asks YouTube only
+// as the apps that need no challenge worked out (its own choice of them), so it
+// doesn't download YouTube's player nor run it, the slowest part there. If that
+// gives nothing, or an address YouTube refuses, the full way, as always; and
+// after three in a row, only the full way for half an hour.
+const EASY_FAILS = 3;
+const EASY_REST_MS = 30 * 60_000;
+let easyFails = 0;
+let easyRestUntil = 0;
+const easyOk = (env) => Boolean(env.ytDlpPrefix) && !env.cookiesPath && Date.now() >= easyRestUntil;
+function easyFailed() {
+  easyFails += 1;
+  if (easyFails >= EASY_FAILS) { easyFails = 0; easyRestUntil = Date.now() + EASY_REST_MS; }
+}
 const NO_FORMAT_RE = /requested format is not available|no video formats found/i;
 // The light address: only when it's clearly lighter than the usual one, and never below 40 kb/s.
 const LITE_MIN_ABR = 40;
@@ -155,12 +169,17 @@ function parseInfo(id, stdout, kind) {
 }
 
 /** One yt-dlp run → { url, headers, mime, lite, title, channel, artist, track, duration, thumbnail, chapters }. */
-function lookUp(id, env, kind = 'audio', lean = true) {
+function lookUp(id, env, kind = 'audio', lean = true, easy = false) {
   return new Promise((resolve, reject) => {
     const args = ['--ignore-config', '--encoding', 'utf-8', '-J', '--no-playlist', '--no-warnings', '--ies', 'youtube',
       ...(lean ? LEAN_ARGS : []), '-f', Object.hasOwn(FORMATS, kind) ? FORMATS[kind] : FORMATS.audio];
     // A phone works YouTube's challenge out more slowly than a PC.
-    run(env, args, `https://www.youtube.com/watch?v=${id}`, { timeout: env.ytDlpPrefix ? 120_000 : 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const how = easy ? { ...env, jsRuntimes: undefined, jsRuntime: undefined } : env;
+    run(how, args, `https://www.youtube.com/watch?v=${id}`, { timeout: easy ? 30_000 : env.ytDlpPrefix ? 120_000 : 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (easy) {
+        try { if (err) throw err; const info = { ...parseInfo(id, stdout, kind), easy: true }; resolve(info); } catch { easyFailed(); lookUp(id, env, kind).then(resolve, reject); }
+        return undefined;
+      }
       if (err) {
         // Only the manifests had it: the old way, once.
         if (lean && NO_FORMAT_RE.test(String(stderr || ''))) return lookUp(id, env, kind, false).then(resolve, reject);
@@ -238,7 +257,7 @@ async function resolve(id, env, { fresh = false, kind = 'audio', urgent = false 
   if (pending.has(key)) { if (urgent) hurry(key); return pending.get(key); }
   // A few yt-dlp at once; a burst of songs waits its turn, and too many is "busy".
   if (pending.size >= MAX_WAITING) throw new Error('Hay demasiadas canciones esperando; inténtalo en unos segundos.');
-  const p = inTurn(() => lookUp(id, env, kind), key, urgent).then((info) => {
+  const p = inTurn(() => lookUp(id, env, kind, true, !fresh && easyOk(env)), key, urgent).then((info) => {
     remember(key, info);
     return info;
   }).finally(() => pending.delete(key));
@@ -290,7 +309,8 @@ async function pipe(id, env, req, res, { kind = 'audio', fresh = false, quality 
     }
     // A redirect may move it to another of YouTube's media servers, never elsewhere.
     if (!MEDIA_HOST_RE.test(new URL(up.url).hostname)) { up.stream.destroy(); throw new Error('YouTube no dio el sonido de este vídeo.'); }
-    if ((up.status === 403 || up.status === 404 || up.status === 410) && attempt === 0) { up.stream.resume(); continue; }
+    if ((up.status === 403 || up.status === 404 || up.status === 410) && attempt === 0) { up.stream.resume(); if (info.easy) easyFailed(); continue; }
+    if (info.easy && up.status < 300) easyFails = 0;
     if (up.status !== 200 && up.status !== 206) { up.stream.resume(); throw new Error('YouTube no dejó escuchar este vídeo ahora mismo.'); }
     const out = { 'Content-Type': src.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     if (/^\d+$/.test(String(up.headers['content-length'] || ''))) out['Content-Length'] = up.headers['content-length'];

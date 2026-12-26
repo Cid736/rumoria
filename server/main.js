@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createApp } = require('./app');
+const { warm } = require('./lib/ytdlp');
 
 const env = process.env;
 const abs = (p) => (p && path.isAbsolute(p) ? p : null);
@@ -41,6 +42,7 @@ const ytEnv = () => ({
   jsRuntimes: env.RUMORIA_JS_RUNTIMES || undefined,
   jsRuntime: env.RUMORIA_JS_RUNTIMES ? undefined : process.execPath,
   cacheDir: abs(env.RUMORIA_YTDLP_CACHE) || undefined,
+  codeDir: ytPrefix ? path.join(dataDir, 'yt-dlp-code') : undefined,
   cookiesPath: fs.existsSync(cookiesPath) ? cookiesPath : null,
 });
 
@@ -61,6 +63,7 @@ function listen(port) {
     // ranges, and they move on each reboot): any free one this time.
     if (err) { if (port && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) { listen(0); return; } throw err; }
     const { port: real } = http.address();
+    warm(ytEnv()); // Android: yt-dlp loaded before the first song
     if (abs(env.RUMORIA_PORT_FILE)) fs.writeFileSync(env.RUMORIA_PORT_FILE, String(real));
     if (process.send) process.send({ type: 'ready', port: real });
     else console.log(`Rumoria: servidor en http://127.0.0.1:${real}`);
