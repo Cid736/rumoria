@@ -2,7 +2,8 @@
 // for more), a double click or Enter plays from there, right click for more.
 // On the phone a tap plays and a long press (or ⋯) is for more.
 // In a list of yours, songs can be dragged to another place.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { prepareSoon } from '../lib/ahead.js';
 import { isPhone } from '../lib/android.js';
 import { formatTime } from '../lib/tracks.js';
 import { useLibrary } from '../store/library.js';
@@ -24,6 +25,10 @@ export default function TrackTable({ tracks, listId = null, showCover = true, sh
   const [sel, setSel] = useState(() => new Set());
   const anchor = useRef(null);
   const [dragOver, setDragOver] = useState(null);
+  // The mouse resting on a song: its address looked up, so playing it starts sooner.
+  const cancelAhead = useRef(null);
+  const ahead = (t) => { if (cancelAhead.current) cancelAhead.current(); cancelAhead.current = t && !t.localId ? prepareSoon(t.yt) : null; };
+  useEffect(() => () => { if (cancelAhead.current) cancelAhead.current(); }, []);
   const cur = usePlayer((s) => s.queue.items[s.queue.index] || null);
   const playing = usePlayer((s) => s.wantPlaying);
   const likedKeys = useLibrary((s) => s.likedKeys);
@@ -72,6 +77,8 @@ export default function TrackTable({ tracks, listId = null, showCover = true, sh
             className={`tracks-row ${showAdded ? 'with-added' : ''} ${sel.has(i) ? 'selected' : ''} ${now ? 'now' : ''} ${dragOver === i ? 'drop-here' : ''} ${t.played === false ? 'skipped' : ''}`}
             onClick={(e) => (isPhone ? play(i) : select(i, e))}
             onDoubleClick={() => play(i)}
+            onPointerEnter={(e) => { if (e.pointerType === 'mouse') ahead(t); }}
+            onPointerLeave={() => ahead(null)}
             onKeyDown={(e) => { if (e.key === 'Enter') play(i); }}
             onContextMenu={(e) => { e.preventDefault(); openMenu(i, e.clientX, e.clientY); }}
             draggable={Boolean(reorder)}

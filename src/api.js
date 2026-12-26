@@ -44,7 +44,7 @@ export const urls = {
   // `quality` 'lite': the light audio, for mobile data (v1.13).
   audio: (id, attempt = 0, quality = 'normal') => `/api/stream/audio?${qs({ id, fresh: attempt > 0 ? 1 : undefined, a: attempt > 0 ? attempt : undefined, q: quality === 'lite' ? 'lite' : undefined })}`,
   video: (id) => `/api/stream/video?${qs({ id })}`,
-  prepare: (id) => `/api/stream/prepare?${qs({ id })}`,
+  prepare: (id, maybe = false) => `/api/stream/prepare?${qs({ id, maybe: maybe ? 1 : undefined })}`,
   forget: (id) => `/api/stream/forget?${qs({ id })}`,
   local: (id) => `/api/local/file?${qs({ id })}`,
   info: (id) => `/api/stream/info?${qs({ id })}`,
