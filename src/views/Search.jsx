@@ -5,6 +5,7 @@
 // search it again; each one, or all, can be removed (also in Ajustes).
 import { useEffect, useMemo, useState } from 'react';
 import { api, urls } from '../api.js';
+import { prepareSoon } from '../lib/ahead.js';
 import { fold, fromYouTube } from '../lib/tracks.js';
 import { useLibrary } from '../store/library.js';
 import { usePlayer } from '../store/player.js';
@@ -55,7 +56,7 @@ export default function Search() {
       api.get(urls.search(q))
         .then((r) => { if (!gone) setAnswer({ q, results: (r.results || []).map(fromYouTube), error: null }); })
         .catch((err) => { if (!gone) setAnswer({ q, results: [], error: err.message }); });
-    }, 450);
+    }, 300);
     return () => { gone = true; clearTimeout(timer); };
   }, [q]);
 
@@ -69,6 +70,9 @@ export default function Search() {
     const t = setTimeout(() => useSearches.getState().add(shownQ), 1500);
     return () => clearTimeout(t);
   }, [shownQ]);
+  // The first result is the one most often played: its address looked up once you stop typing.
+  const topId = !state.loading && top ? top.yt : null;
+  useEffect(() => prepareSoon(topId, 700), [topId]);
   const keep = () => useSearches.getState().add(q);
 
   if (!text.trim()) {

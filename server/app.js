@@ -15,6 +15,7 @@ const rateLimit = require('express-rate-limit');
 
 const ytdlp = require('./lib/ytdlp');
 const streamLib = require('./lib/stream');
+const { quickSearch } = require('./lib/ytsearch');
 const { StreamLists, pickVideo, ID_RE: LIST_ID_RE, AUTO_EVERY } = require('./lib/streamlists');
 const { ListenLog } = require('./lib/listenlog');
 const { Likes } = require('./lib/likes');
@@ -94,7 +95,7 @@ const shortError = (err, fallback) => (err && err.message && err.message.length 
  */
 function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, background = true, deps = {} }) {
   if (!TOKEN_RE.test(String(token || ''))) throw new Error('Se necesita un secreto de 64 caracteres hexadecimales.');
-  const yt = { search: ytdlp.search, searchShows: ytdlp.searchShows, flatList: ytdlp.flatList, latestEntries: ytdlp.latestEntries, description: ytdlp.description, ...deps };
+  const yt = { search: ytdlp.search, searchShows: ytdlp.searchShows, flatList: ytdlp.flatList, latestEntries: ytdlp.latestEntries, description: ytdlp.description, quickSearch: deps.search ? async () => null : quickSearch, ...deps };
   const stream = deps.stream || streamLib;
   const lyricsFinder = deps.findLyrics || findLyrics;
   const readImport = deps.readImport || importlist.readImport;
@@ -190,7 +191,7 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   // ---- playing from YouTube (nothing is saved) ----
   app.get('/api/stream/info', ytLimiter, needId, async (req, res) => {
     if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
-    try { res.json(stream.publicInfo(req.query.id, await stream.resolve(req.query.id, ytEnv()))); } catch (err) { res.status(502).json({ error: shortError(err, 'YouTube no respondió.') }); } finally { ytSlots.release(); }
+    try { res.json(stream.publicInfo(req.query.id, await stream.resolve(req.query.id, ytEnv(), { urgent: true }))); } catch (err) { res.status(502).json({ error: shortError(err, 'YouTube no respondió.') }); } finally { ytSlots.release(); }
   });
   // The sound (and, for the mini player, a light video without sound): relayed
   // in pieces from YouTube's media servers only. `fresh=1`: the player is
@@ -215,7 +216,8 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   // The next song, looked up ahead so it starts at once (answers straight away).
   app.post('/api/stream/prepare', ytLimiter, needId, (req, res) => {
     if (prefs.get().perf === 'min') return res.json({ ok: false });
-    res.json({ ok: stream.prepare(req.query.id, ytEnv()) });
+    // `maybe=1`: a song you may be about to play, only if little else is being looked up.
+    res.json({ ok: stream.prepare(req.query.id, ytEnv(), { maybe: req.query.maybe === '1' }) });
   });
   // A song that kept failing: its addresses forgotten.
   app.post('/api/stream/forget', writeLimiter, needId, (req, res) => res.json({ ok: stream.forget(req.query.id) }));
@@ -269,11 +271,15 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
   app.get('/api/search', ytLimiter, async (req, res) => {
     const q = text(req.query.q, 200);
     if (!q) return res.status(400).json({ error: 'Falta qué buscar.' });
+    const send = (r) => res.json({ results: r.filter((e) => stream.isId(e.id)).map(({ id, title, channel, channelUrl, duration, thumbnail }) => ({ id, title, channel, channelUrl, duration, thumbnail })) });
+    // Straight to YouTube, waiting for nobody; with yt-dlp (and its turn) only if that fails.
+    const quick = await yt.quickSearch(q, 20);
+    if (quick) return send(quick);
     if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
     try {
       const r = await yt.search(q, ytEnv(), 20);
       if (!r) return res.status(502).json({ error: 'YouTube no respondió.' });
-      res.json({ results: r.filter((e) => stream.isId(e.id)).map(({ id, title, channel, channelUrl, duration, thumbnail }) => ({ id, title, channel, channelUrl, duration, thumbnail })) });
+      return send(r);
     } finally { ytSlots.release(); }
   });
   app.get('/api/find', ytLimiter, async (req, res) => {
@@ -283,8 +289,11 @@ function createApp({ token, dataDir, ytEnv, musicDir = null, staticDir = null, b
     const key = `${q}|${d || ''}`;
     let hit = found.get(key);
     if (!hit) {
-      if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
-      try { hit = pickVideo(await yt.search(q, ytEnv(), 6), d); } finally { ytSlots.release(); }
+      hit = pickVideo(await yt.quickSearch(q, 6), d);
+      if (!hit) {
+        if (!await ytSlots.takeWithin(WAIT_MS)) return res.status(429).json(BUSY);
+        try { hit = pickVideo(await yt.search(q, ytEnv(), 6), d); } finally { ytSlots.release(); }
+      }
       if (!hit) return res.status(404).json({ error: 'No se encontró esta canción en YouTube.' });
       found.set(key, hit);
       if (found.size > 2000) found.delete(found.keys().next().value);

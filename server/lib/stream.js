@@ -52,16 +52,30 @@ function isId(id) { return ID_RE.test(String(id || '')); }
 
 const MAX_RUNNING = 3;
 const MAX_WAITING = 30;
+// The song you're waiting for goes first: what's looked up ahead never takes
+// the last place, and a song looked up ahead that you play jumps the queue.
+const MAX_AHEAD = MAX_RUNNING - 1;
+const MAX_MAYBE = 2;
 let running = 0;
-const turns = [];
-function inTurn(fn) {
+const turns = []; // { key, urgent, go }
+function nextTurn() {
+  while (turns.length && running < MAX_RUNNING) {
+    let i = turns.findIndex((t) => t.urgent);
+    if (i < 0) { if (running >= MAX_AHEAD) return; i = 0; }
+    running += 1;
+    turns.splice(i, 1)[0].go();
+  }
+}
+function inTurn(fn, key, urgent) {
   return new Promise((resolve, reject) => {
-    const go = () => {
-      running += 1;
-      Promise.resolve().then(fn).then(resolve, reject).finally(() => { running -= 1; if (turns.length) turns.shift()(); });
-    };
-    if (running < MAX_RUNNING) go(); else turns.push(go);
+    const go = () => { Promise.resolve().then(fn).then(resolve, reject).finally(() => { running -= 1; nextTurn(); }); };
+    turns.push({ key, urgent, go });
+    nextTurn();
   });
+}
+function hurry(key) {
+  const t = turns.find((x) => x.key === key);
+  if (t) { t.urgent = true; nextTurn(); }
 }
 
 /** "Artist - Title" → its two parts, for lyrics and scrobbling. */
@@ -215,16 +229,16 @@ function remember(key, info) {
 }
 
 /** The audio's address for a video (cached; yt-dlp only when needed). */
-async function resolve(id, env, { fresh = false, kind = 'audio' } = {}) {
+async function resolve(id, env, { fresh = false, kind = 'audio', urgent = false } = {}) {
   if (!isId(id)) throw new Error('Vídeo no válido.');
   if (!Object.hasOwn(FORMATS, kind)) throw new Error('Tipo no válido.');
   const key = kind === 'audio' ? id : `${kind}:${id}`;
   const hit = cache.get(key);
   if (hit && !fresh && Date.now() < hit.until) return hit.info;
-  if (pending.has(key)) return pending.get(key);
+  if (pending.has(key)) { if (urgent) hurry(key); return pending.get(key); }
   // A few yt-dlp at once; a burst of songs waits its turn, and too many is "busy".
   if (pending.size >= MAX_WAITING) throw new Error('Hay demasiadas canciones esperando; inténtalo en unos segundos.');
-  const p = inTurn(() => lookUp(id, env, kind)).then((info) => {
+  const p = inTurn(() => lookUp(id, env, kind), key, urgent).then((info) => {
     remember(key, info);
     return info;
   }).finally(() => pending.delete(key));
@@ -232,9 +246,14 @@ async function resolve(id, env, { fresh = false, kind = 'audio' } = {}) {
   return p;
 }
 
-/** Looked up ahead (the next song in the queue), so it starts at once; errors are for later. */
-function prepare(id, env) {
+/**
+ * Looked up ahead (the next song in the queue), so it starts at once; errors
+ * are for later. `maybe`: a song you may play (a search's first result, the one
+ * under the mouse), left out when others are being looked up.
+ */
+function prepare(id, env, { maybe = false } = {}) {
   if (!isId(id)) return false;
+  if (maybe && pending.size >= MAX_MAYBE && !pending.has(id)) return false;
   resolve(id, env).catch(() => {});
   return true;
 }
@@ -260,7 +279,7 @@ function publicInfo(id, info) {
 async function pipe(id, env, req, res, { kind = 'audio', fresh = false, quality = 'normal' } = {}) {
   const range = /^bytes=\d{0,15}-\d{0,15}$/.test(String(req.headers.range || '')) ? req.headers.range : null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const info = await resolve(id, env, { fresh: fresh || attempt > 0, kind });
+    const info = await resolve(id, env, { fresh: fresh || attempt > 0, kind, urgent: kind === 'audio' });
     const src = quality === 'lite' && info.lite ? info.lite : info;
     let up;
     try {
