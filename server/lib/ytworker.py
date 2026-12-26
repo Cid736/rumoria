@@ -45,7 +45,7 @@ try:
         import yt_dlp.extractor.youtube  # noqa: F401  (the slowest part, otherwise loaded later)
     except ImportError:
         pass
-    line = sys.stdin.readline()
+    line = sys.stdin.buffer.readline()  # UTF-8 whatever the system's encoding is
     if not line:  # Rumoria closed, or doesn't need it any more
         os._exit(0)
     args = json.loads(line)
